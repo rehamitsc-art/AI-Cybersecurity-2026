@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+.cache/
+build/
+dist/
+data/*.db
+site/
+public/
+simulation-labs/*/output/
+KSA/automation/watch-report.json
+# Never commit real organisational data
+**/real-*/
+**/*confidential*
+**/*evidence-private*

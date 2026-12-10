@@ -1,0 +1,4 @@
+PyYAML>=6.0
+requests>=2.31
+Flask>=3.0
+jsonschema>=4.20

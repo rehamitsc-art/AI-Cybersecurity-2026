@@ -1,0 +1,22 @@
+# Local deployment of the API. Put a TLS reverse proxy in front for any shared use.
+#   cp .env.example .env   # then set a long random CYBERPLATFORM_API_TOKEN
+#   docker compose up --build
+# Labs run separately: see simulation-labs/*/docker-compose.yml
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      CYBERPLATFORM_DB: /app/data/risk-register.db
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - risk-data:/app/data
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+volumes:
+  risk-data:

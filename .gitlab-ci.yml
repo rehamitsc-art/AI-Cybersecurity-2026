@@ -1,0 +1,108 @@
+# GitLab CI/CD — equivalent of the GitHub Actions workflows, for gitlab.com or self-managed GitLab.
+#
+# Scheduled jobs: create two pipeline schedules (CI/CD > Schedules) with variable
+#   JOB = "intel"      (daily)
+#   JOB = "regwatch"   (weekly)
+# Automated merge requests need a project access token with write_repository scope stored as
+# masked variable GITLAB_PUSH_TOKEN. Changes arrive as merge requests; nothing is merged without review.
+
+stages: [test, security, intel, pages]
+
+default:
+  image: python:3.12-slim
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+cache:
+  paths: [.cache/pip]
+
+include:
+  - template: Jobs/SAST.gitlab-ci.yml
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+  # Dependency scanning needs GitLab Ultimate; pip-audit below works on every tier.
+
+.install: &install
+  - pip install -e ".[dev]"
+
+test:
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE != "schedule"
+  script:
+    - *install
+    - ruff check src tests simulation-labs
+    - pytest -q --junitxml=report.xml
+    - cyberplatform compliance validate KSA/compliance-as-code/rules/*.yaml
+    - cyberplatform detection lint detection-engineering/rules
+    - python simulation-labs/lab-01-ssh-bruteforce/validate.py
+    - python simulation-labs/lab-02-agent-prompt-injection-guardrail/evaluate.py
+  artifacts:
+    when: always
+    reports:
+      junit: report.xml
+
+pip-audit:
+  stage: security
+  rules:
+    - if: $CI_PIPELINE_SOURCE != "schedule"
+  script:
+    - pip install pip-audit
+    - pip-audit -r requirements.txt
+
+.open_mr: &open_mr
+  - apt-get update -qq && apt-get install -y -qq git > /dev/null
+  - git config user.email "automation@$CI_SERVER_HOST"
+  - git config user.name "cyberplatform-automation"
+  - git checkout -b "$BRANCH"
+  - git add -A
+  - git diff --cached --quiet && { echo "no changes"; exit 0; }
+  - git commit -m "$COMMIT_MSG"
+  - >
+    git push "https://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" "$BRANCH"
+    -o merge_request.create -o merge_request.target="$CI_DEFAULT_BRANCH"
+    -o merge_request.title="$COMMIT_MSG" -o merge_request.label="needs-review"
+
+intel:
+  stage: intel
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $JOB == "intel"
+  variables:
+    BRANCH: "automation/intel-$CI_PIPELINE_ID"
+    COMMIT_MSG: "intel: daily KEV and NVD update"
+  script:
+    - pip install -e .
+    - cyberplatform intel kev --since 2026-01-01 --out intelligence/feeds/kev-since-2026.json
+    - cyberplatform intel nvd --days 1 --out intelligence/feeds/nvd-last-24h.json || echo "NVD fetch failed"
+    - inputs="intelligence/feeds/kev-since-2026.json"; [ -f intelligence/feeds/nvd-last-24h.json ] && inputs="$inputs intelligence/feeds/nvd-last-24h.json"
+    - cyberplatform intel merge $inputs --out intelligence/feeds/merged.json
+    - *open_mr
+
+regwatch:
+  stage: intel
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $JOB == "regwatch"
+  variables:
+    BRANCH: "automation/regwatch-$CI_PIPELINE_ID"
+    COMMIT_MSG: "ksa: regulatory source pages changed"
+  script:
+    - pip install -e .
+    - cyberplatform ksa watch --out KSA/automation/watch-report.json
+    - *open_mr
+
+pages:
+  stage: pages
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule"
+  script:
+    - pip install -e .
+    - mkdir -p public
+    - >
+      for lang in en ar; do
+        cyberplatform dashboard --lang $lang --out public/index-$lang.html
+        --evidence KSA/compliance-as-code/evidence-examples/sample-org.json
+        --profile KSA/tools/profile-example.yaml;
+      done
+    - cp public/index-en.html public/index.html
+  artifacts:
+    paths: [public]
